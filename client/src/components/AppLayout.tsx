@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "wouter";
-import { useQuery } from "@tanstack/react-query";
-import { apiRequest } from "@/lib/queryClient";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { apiRequest, queryClient } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
+import { useAdminShopStatus, ADMIN_SHOP_STATUS_KEY } from "./ShopStatusCard";
+import { formatReopen } from "@/lib/shopStatus";
 import { Logo } from "./Logo";
 import { SocialLinks } from "./SocialLinks";
 import { useTheme } from "./ThemeProvider";
@@ -360,10 +363,52 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 
       {/* Main content */}
       <main className="flex-1 min-w-0 md:pt-0 pt-14">
+        <ShopClosedBanner />
         {children}
       </main>
     </div>
     </TooltipContextHack>
+  );
+}
+
+// Shown on every back-office page while the storefront is closed, so nobody
+// forgets to reopen it.
+function ShopClosedBanner() {
+  const { toast } = useToast();
+  const { data: st } = useAdminShopStatus();
+  const reopenNow = useMutation({
+    mutationFn: async () => (await apiRequest("PUT", "/api/admin/shop/status", { closed: false })).json(),
+    onSuccess: (next) => {
+      queryClient.setQueryData(ADMIN_SHOP_STATUS_KEY, next);
+      queryClient.invalidateQueries({ queryKey: ["/api/shop/status"] });
+      toast({ title: "Shop is open", description: "Customers can browse and check out again." });
+    },
+    onError: () => toast({ title: "Couldn't reopen the shop", description: "Try again from Shop settings.", variant: "destructive" }),
+  });
+  if (!st?.closed) return null;
+  return (
+    <div
+      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-destructive text-destructive-foreground px-4 md:px-8 py-2.5 text-sm"
+      role="status"
+      data-testid="banner-shop-closed"
+    >
+      <span className="font-semibold">
+        The shop is closed to customers.{" "}
+        <span className="font-normal">{st.reopenAt ? `Reopens ${formatReopen(st.reopenAt)}.` : "It stays closed until you reopen it."}</span>
+      </span>
+      <span className="flex items-center gap-2">
+        <Link href="/admin/shop-settings" className="underline font-semibold" data-testid="link-banner-shop-settings">Shop settings</Link>
+        <button
+          type="button"
+          onClick={() => reopenNow.mutate()}
+          disabled={reopenNow.isPending}
+          className="h-8 px-3 bg-white text-[#111114] font-semibold text-xs uppercase tracking-wider disabled:opacity-60"
+          data-testid="button-banner-reopen"
+        >
+          {reopenNow.isPending ? "Reopening…" : "Reopen now"}
+        </button>
+      </span>
+    </div>
   );
 }
 

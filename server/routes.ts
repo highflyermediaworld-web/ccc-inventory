@@ -59,7 +59,9 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { aiHealth } from "./ai";
 import { applyManualImages } from "./manualImages";
-import { registerStripeCheckoutRoutes } from "./stripeCheckout";
+import { registerStripeCheckoutRoutes, expireOpenOnlineSessions } from "./stripeCheckout";
+import { registerNotifyRoutes, notifyRequest } from "./notify";
+import { registerShopStatusRoutes, blockWhenClosed } from "./shopStatus";
 import { registerShippingRoutes } from "./shipping";
 import { registerShipmentRoutes } from "./shipments";
 import { registerStorefrontRoutes } from "./storefront";
@@ -127,6 +129,8 @@ export async function registerRoutes(
   // ===== Storefront content (About page editor) + shop assistant =====
   registerStorefrontRoutes(app, UPLOADS_DIR);
   registerStripeCheckoutRoutes(app);
+  registerNotifyRoutes(app);
+  registerShopStatusRoutes(app, { onClose: expireOpenOnlineSessions });
   registerShippingRoutes(app);
   registerShipmentRoutes(app);
 
@@ -1946,8 +1950,28 @@ export async function registerRoutes(
     }
   });
 
+  // Push / Discord alert for a new buy or trade request (batched per customer).
+  async function alertForRequest(request: { type: string; itemId: string | null; customerName: string; customerEmail: string; preferredContact: string; quantity: number; offerDescription?: string | null }) {
+    try {
+      const item = request.itemId ? await storage.getInventoryItem(request.itemId) : undefined;
+      const qty = request.quantity > 1 ? `${request.quantity}× ` : "";
+      const label = item
+        ? `${qty}${item.name}`
+        : (request.offerDescription?.trim().slice(0, 80) || (request.type === "Trade" ? "Trade offer" : "Buy request"));
+      notifyRequest({
+        type: request.type === "Trade" ? "Trade" : "Buy",
+        customerName: request.customerName,
+        customerEmail: request.customerEmail,
+        itemLabel: label,
+        preferredContact: request.preferredContact,
+      });
+    } catch (err: any) {
+      console.warn("[notify] request alert failed:", err?.message ?? err);
+    }
+  }
+
   // Submit a Buy request
-  app.post("/api/shop/buy", async (req, res) => {
+  app.post("/api/shop/buy", blockWhenClosed, async (req, res) => {
     try {
       const parsed = insertCustomerRequestSchema.parse({
         ...req.body,
@@ -1957,6 +1981,7 @@ export async function registerRoutes(
       if (unavailable) return res.status(409).json({ message: unavailable });
       const request = await storage.createCustomerRequest(parsed);
       broadcast({ type: "customerRequest:new", payload: request });
+      void alertForRequest(request);
       res.status(201).json({ ok: true, requestId: request.id });
     } catch (err: any) {
       res.status(400).json({ message: err?.message || "Buy request failed" });
@@ -1964,7 +1989,7 @@ export async function registerRoutes(
   });
 
   // Submit a Trade request
-  app.post("/api/shop/trade", async (req, res) => {
+  app.post("/api/shop/trade", blockWhenClosed, async (req, res) => {
     try {
       const parsed = insertCustomerRequestSchema.parse({
         ...req.body,
@@ -1974,6 +1999,7 @@ export async function registerRoutes(
       if (unavailable) return res.status(409).json({ message: unavailable });
       const request = await storage.createCustomerRequest(parsed);
       broadcast({ type: "customerRequest:new", payload: request });
+      void alertForRequest(request);
       res.status(201).json({ ok: true, requestId: request.id });
     } catch (err: any) {
       res.status(400).json({ message: err?.message || "Trade request failed" });

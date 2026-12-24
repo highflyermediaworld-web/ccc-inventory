@@ -15,6 +15,8 @@ import type { Inventory } from "@shared/schema";
 import { quoteForLines, parseCarrier } from "./shipping";
 import { createShipmentForOrder, addressFromSession } from "./shipments";
 import { SHIPPING_SERVICE, FEDEX_SERVICE, type Carrier } from "@shared/shipping";
+import { notify, shortName } from "./notify";
+import { blockWhenClosed } from "./shopStatus";
 
 /**
  * Which carrier the shopper picked on the Stripe page. Both carriers are
@@ -270,10 +272,51 @@ export async function recordPaidSession(session: Stripe.Checkout.Session): Promi
       console.warn(`[ship] paid session ${sessionId} has no shipping address; add the label by hand`);
     }
   }
+  // Tell the team (phone push / Discord) about online orders. Register sales
+  // are rung up by the person holding the phone, so they stay quiet.
+  if (!isRegister && touchedInventory) {
+    const names = summaryItems.map((i) => `${i.quantity > 1 ? `${i.quantity}× ` : ""}${i.itemName}`);
+    const where = addr?.city ? `${addr.city}${addr.state ? `, ${addr.state}` : ""}` : null;
+    notify({
+      kind: "order",
+      title: `New order · $${total.toFixed(2)}`,
+      lines: [
+        ...names.slice(0, 6),
+        ...(names.length > 6 ? [`+ ${names.length - 6} more`] : []),
+        `Paid by card · ${shortName(details?.name)}${where ? ` · ships ${shipCarrier === "fedex" ? "FedEx" : "USPS"} to ${where}` : ""}`,
+      ],
+      path: "/#/admin/shipping",
+    });
+  }
   await sendReceipt(session, summary.email).catch((err: any) =>
     console.warn(`[stripe] receipt email failed for ${sessionId}:`, err?.message ?? err)
   );
   return summary;
+}
+
+/**
+ * Cancel every open storefront checkout (not register charges). Called when
+ * the shop is closed so nobody can pay for a card mid-recount. Returns how
+ * many were cancelled.
+ */
+export async function expireOpenOnlineSessions(): Promise<number> {
+  if (!isStripeEnabled()) return 0;
+  let expired = 0;
+  const since = Math.floor(Date.now() / 1000) - 24 * 3600; // sessions live at most 24h
+  for await (const session of client().checkout.sessions.list({ status: "open", created: { gte: since }, limit: 100 })) {
+    if (session.metadata?.source === "register") continue;
+    // Only this storefront's checkouts carry an item manifest; leave anything
+    // else on the Stripe account (payment links, invoices) alone.
+    if (!session.metadata?.items) continue;
+    try {
+      await client().checkout.sessions.expire(session.id);
+      expired += 1;
+    } catch (err: any) {
+      console.warn(`[stripe] couldn't expire ${session.id}:`, err?.message ?? err);
+    }
+  }
+  if (expired) console.log(`[stripe] shop closed: cancelled ${expired} open checkout${expired === 1 ? "" : "s"}`);
+  return expired;
 }
 
 /**
@@ -485,7 +528,7 @@ export function registerStripeCheckoutRoutes(app: Express) {
 
   // Body: { items: [{ itemId, quantity }], customerEmail? } — or the older
   // single-item shape { itemId, quantity }.
-  app.post("/api/shop/checkout/session", async (req, res) => {
+  app.post("/api/shop/checkout/session", blockWhenClosed, async (req, res) => {
     try {
       if (!isStripeEnabled()) return res.status(503).json({ message: "Card payments aren't switched on yet." });
       const rawItems: any[] = Array.isArray(req.body?.items)

@@ -13,6 +13,8 @@ import { PAYMENT_OPTIONS } from "@/data/payments";
 import { InstagramShowsCard } from "@/components/InstagramShowsCard";
 import { AltPricingCard } from "@/components/AltPricingCard";
 import { ShippingSettingsCard } from "@/components/ShippingSettingsCard";
+import { ShopStatusCard } from "@/components/ShopStatusCard";
+import { OrderAlertsCard } from "@/components/OrderAlertsCard";
 import { Link } from "wouter";
 
 type ShowsResponse = { source: "default" | "settings"; shows: CardShow[] | null };
@@ -97,6 +99,10 @@ export default function ShopSettings() {
           </div>
         }
       />
+
+      <ShopStatusCard />
+
+      <OrderAlertsCard />
 
       <ShippingSettingsCard />
 

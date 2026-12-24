@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { queryClient } from "./queryClient";
+import { toast } from "@/hooks/use-toast";
 import type { Inventory } from "@shared/schema";
 
 type Event = { type: string; payload: any };
@@ -100,6 +101,17 @@ function handleEvent(evt: Event) {
       break;
     case "live:update":
       queryClient.invalidateQueries({ queryKey: ["/api/live"] });
+      break;
+    case "shop:status":
+      queryClient.invalidateQueries({ queryKey: ["/api/shop/status"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/shop/status"] });
+      break;
+    case "alert":
+      // New order / request: show it in the back office too.
+      if (evt.payload?.title) {
+        toast({ title: String(evt.payload.title), description: String(evt.payload.line ?? "") || undefined });
+      }
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/notifications"] });
       break;
     default:
       break;
